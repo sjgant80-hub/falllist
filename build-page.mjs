@@ -1,30 +1,35 @@
-// build-page.mjs — put the GATED consent guard inside the page.
+// build-page.mjs — put the GATED kernels inside the page.
 //
-// fallslot is a single offline file, so the kernel is inlined rather than imported — and inlined
-// VERBATIM, or the code that was gated and the code that refuses a double consent would be two
-// different programs.
+// falllist is a single offline file, so each kernel is inlined rather than imported — and inlined
+// VERBATIM, or the code that was gated and the code the page runs would be two different programs.
+//   consent.mjs      — who may be sent to, and why somebody who left stays left (gated here)
+//   vendor/slip.mjs  — the sign-up link carries the list; the sign-up comes back as a sealed slip
+//                      (gated in fallform; vendor/SOURCES.json pins the commit and the file's hash)
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const OPEN = '/* __CONSENT_KERNEL__ */';
-const CLOSE = '/* __END_CONSENT_KERNEL__ */';
-
 // Only the export KEYWORD goes. The \r? matters: these files are CRLF and `.` stops at \r.
-const kernel = readFileSync('consent.mjs', 'utf8')
+const strip = (file) => readFileSync(file, 'utf8')
   .replace(/^#!.*\r?\n/, '')
   .replace(/^import[^\n]*\n/gm, '')
   .replace(/^export default[\s\S]*?;\s*$/m, '')
   .replace(/^export (function|const|async function)/gm, '$1')
   .replace(/^export \{[^}]*\};?\s*$/gm, '');
 
-const html = readFileSync('index.html', 'utf8');
-const a = html.indexOf(OPEN), b = html.indexOf(CLOSE);
-if (a < 0 || b < 0) throw new Error('the kernel markers are missing from index.html');
+const KERNELS = [
+  { file: 'consent.mjs', open: '/* __CONSENT_KERNEL__ */', close: '/* __END_CONSENT_KERNEL__ */', must: ['function canSend', 'function recipientsOf', 'function unsubscribe'] },
+  { file: 'vendor/slip.mjs', open: '/* __SLIP_KERNEL__ */', close: '/* __END_SLIP_KERNEL__ */', must: ['function decodeList', 'function readSlip', 'function readSignup'] },
+];
 
-const out = html.slice(0, a + OPEN.length) + '\n' + kernel + '\n' + html.slice(b);
-writeFileSync('index.html', out);
-
-for (const fn of ['function canSend', 'function recipientsOf', 'function unsubscribe']) {
-  if (!out.includes(fn)) throw new Error(`the page does not contain ${fn} — the inline did not take`);
+let out = readFileSync('index.html', 'utf8');
+for (const k of KERNELS) {
+  const kernel = strip(k.file);
+  const a = out.indexOf(k.open), b = out.indexOf(k.close);
+  if (a < 0 || b < 0) throw new Error(`the ${k.file} markers are missing from index.html`);
+  out = out.slice(0, a + k.open.length) + '\n' + kernel + '\n' + out.slice(b);
+  const inner = out.slice(out.indexOf(k.open), out.indexOf(k.close));
+  for (const fn of k.must) if (!inner.includes(fn)) throw new Error(`the page does not contain ${fn} — the inline did not take`);
+  if (/^export /m.test(inner)) throw new Error(`module syntax from ${k.file} survived into the page`);
+  console.log(`index.html — ${k.file} inlined, ${kernel.split('\n').length} lines`);
 }
-if (/^export /m.test(out.slice(a, out.indexOf(CLOSE)))) throw new Error('module syntax survived into the page');
-console.log(`index.html — consent guard inlined, ${kernel.split('\n').length} lines, page ${(out.length / 1024).toFixed(0)}KB`);
+writeFileSync('index.html', out);
+console.log(`page ${(out.length / 1024).toFixed(0)}KB`);

@@ -20,6 +20,15 @@ jobs:
             --baseline witness.consent.baseline.json \
             --test "node consent.test.mjs"
 
+      # ⚑ The sign-up slip kernel is gated in fallform. Here it must be that exact file, byte for byte.
+      - name: the vendored slip kernel is the gated one
+        run: |
+          C=$(node -p "require('./vendor/SOURCES.json')['slip.mjs'].commit")
+          H=$(node -p "require('./vendor/SOURCES.json')['slip.mjs'].sha256")
+          curl -fsSL "https://raw.githubusercontent.com/sjgant80-hub/fallform/$C/slip.mjs" -o /tmp/upstream-slip.mjs
+          diff -q /tmp/upstream-slip.mjs vendor/slip.mjs || { echo "::error::vendor/slip.mjs is not fallform's $C"; exit 1; }
+          echo "$H  vendor/slip.mjs" | sha256sum -c -
+
       - name: the shipped page still matches the gated kernel
         run: |
           cp index.html /tmp/shipped.html

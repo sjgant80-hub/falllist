@@ -234,6 +234,12 @@ export function resubscribe(subscribers, email, now, opts) {
   if (statusOf(found) === COMPLAINED) {
     return { ok: false, reason: 'that address reported this list as spam and cannot be re-added here', subscribers: list };
   }
+  // ⚑ A SIGN-UP FROM BEFORE THEY LEFT IS NOT A NEW SIGN-UP. A sign-up can now arrive as a link, and a link
+  // can be opened again later. If the request to leave came after the sign-up was made, opening the old
+  // sign-up must not undo it. signedAt is when the person signed up; the caller passes it when it has one.
+  if (o.signedAt !== undefined && !(Number.isFinite(o.signedAt) && Number.isFinite(found.unsubscribedAt) && o.signedAt > found.unsubscribedAt)) {
+    return { ok: false, reason: 'this sign-up was made before they asked to leave, so it cannot bring them back', subscribers: list };
+  }
   return {
     ok: true, reason: 'back on the list',
     subscribers: list.map(s => s === found

@@ -105,6 +105,14 @@ console.log('\n=== §7 · coming back has to be their own doing ===');
   ok(resubscribe(spam, 'c@d.com', NOW, { byPerson: true }).ok === false,
      '⚑ a spam complaint is NOT the sender’s to undo, even on the person’s say-so through this screen');
   ok(resubscribe([], 'nobody@x.com', NOW, { byPerson: true }).ok === false, 'and a stranger cannot rejoin what they never left');
+  // ⚑ sign-ups that arrive as links can be opened again; an old one must not undo a later request to leave
+  const left = unsubscribe([sub('x@y.com')], 'x@y.com', 5000).subscribers;
+  ok(resubscribe(left, 'x@y.com', 9000, { byPerson: true, signedAt: 4000 }).ok === false, '⚑ a sign-up made BEFORE they left cannot bring them back, however late it is opened');
+  ok(resubscribe(left, 'x@y.com', 9000, { byPerson: true, signedAt: 5000 }).ok === false, 'nor one made at the same moment');
+  ok(resubscribe(left, 'x@y.com', 9000, { byPerson: true, signedAt: 5001 }).ok === true, 'a sign-up made after they left can');
+  ok(resubscribe(left, 'x@y.com', 9000, { byPerson: true, signedAt: NaN }).ok === false && resubscribe(left, 'x@y.com', 9000, { byPerson: true, signedAt: 'later' }).ok === false, 'a sign-up with no real time cannot');
+  ok(resubscribe([{ ...left[0], unsubscribedAt: null }], 'x@y.com', 9000, { byPerson: true, signedAt: 6000 }).ok === false, 'nor can one when the time they left is unknown');
+  ok(resubscribe(left, 'x@y.com', 9000, { byPerson: true }).ok === true, 'with no sign-up time (typed in on this page by the person) the old rule stands');
 }
 
 console.log('\n=== §8 · what the sender is told before sending ===');
