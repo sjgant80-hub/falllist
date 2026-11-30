@@ -3,6 +3,7 @@ import {
   ACTIVE, PENDING, UNSUBSCRIBED, BOUNCED, COMPLAINED,
   normalizeEmail, isEmail, statusOf, canSend, recipientsOf, suppressed,
   findByEmail, findByToken, unsubTokenOf, unsubscribe, addSubscriber, resubscribe, markBounced, sendSummary,
+  requestConfirm, confirmPending,
 } from './consent.mjs';
 
 let pass = 0, fail = 0;
@@ -201,6 +202,57 @@ console.log('\n=== §13 · the edges the gate went looking for ===');
   ok(s.byStatus.unreadable === 2,
      '⚑ rows that are not records are COUNTED as unreadable — dropping them made the breakdown quietly disagree with the total');
   ok(Object.values(s.byStatus).reduce((x, y) => x + y, 0) === s.total, 'so the breakdown always adds up to the total');
+}
+
+console.log('\n=== §11 · ⚑ AN OPTIONS BAG MUST BE A PLAIN OBJECT: A FUNCTION CAN CARRY PROPERTIES ===');
+{
+  const fn = (props) => Object.assign(() => {}, props);
+  const off = unsubscribe([sub('a@b.com')], 'a@b.com', NOW, fn({ as: BOUNCED, reason: 'smuggled' }));
+  ok(off.ok && off.subscribers[0].status === UNSUBSCRIBED && off.subscribers[0].unsubscribeReason === '', 'unsubscribe ignores a function carrying as/reason: a plain unsubscribe is recorded');
+  const add = addSubscriber([], { id: 'n1', email: 'n@b.com' }, NOW, fn({ requireConfirm: true }));
+  ok(add.ok && add.subscribers[0].status === ACTIVE, 'addSubscriber ignores a function carrying requireConfirm');
+  const left = unsubscribe([sub('x@y.com')], 'x@y.com', NOW).subscribers;
+  ok(resubscribe(left, 'x@y.com', NOW, fn({ byPerson: true })).ok === false, '⚑ resubscribe ignores a function claiming byPerson: only a real options object can say the person asked');
+}
+
+console.log('\n=== §12 · ⚑ SOMEBODY WAITING TO CONFIRM CAN NOW CONFIRM, ONCE, WITH THE NEWEST LINK ===');
+{
+  const N1 = 'a'.repeat(16), N2 = 'b'.repeat(20);
+  const pend = addSubscriber([], { id: 'p1', email: 'p@b.com' }, 1000, { requireConfirm: true }).subscribers;
+  ok(statusOf(pend[0]) === PENDING && canSend(pend[0]) === false, 'a double opt-in sign-up waits, and is not sent to');
+  const sent = requestConfirm(pend, 'p1', N1, 2000);
+  ok(sent.ok && sent.subscribers[0].confirmNonce === N1 && sent.subscribers[0].confirmSentAt === 2000 && statusOf(sent.subscribers[0]) === PENDING, 'sending a confirmation records its nonce and time, and they still wait');
+  const done = confirmPending(sent.subscribers, 'p1', N1, 2500, 3000);
+  ok(done.ok && statusOf(done.subscribers[0]) === ACTIVE && canSend(done.subscribers[0]) && done.subscribers[0].confirmedAt === 3000 && done.subscribers[0].confirmSignedAt === 2500, '⚑ the person’s answer confirms them: they become sendable, with when they confirmed');
+  ok(done.subscribers[0].confirmNonce === null, 'the nonce is spent');
+  const again = confirmPending(done.subscribers, 'p1', N1, 2500, 4000);
+  ok(again.ok === false && /already confirmed/.test(again.reason), '⚑ the same confirmation opened twice confirms once');
+  ok(/not the newest/.test(confirmPending(sent.subscribers, 'p1', 'c'.repeat(16), 2500, 3000).reason), '⚑ a confirmation with the wrong nonce is refused');
+  const resent = requestConfirm(sent.subscribers, 'p1', N2, 5000).subscribers;
+  ok(confirmPending(resent, 'p1', N1, 5500, 6000).ok === false, '⚑ after sending again, the older link no longer works');
+  ok(confirmPending(resent, 'p1', N2, 5500, 6000).ok, 'the newest one does');
+  ok(/older than the request/.test(confirmPending(resent, 'p1', N2, 4999, 6000).reason), '⚑ an answer dated before the request went out is refused');
+  ok(confirmPending(resent, 'p1', N2, 5000, 6000).ok, 'one made the moment it went out is fine');
+  ok(confirmPending(resent, 'p1', N2, NaN, 6000).ok === false && confirmPending(resent, 'p1', N2, 'x', 6000).ok === false, 'an answer with no real time is refused');
+  ok(confirmPending([{ ...resent[0], confirmSentAt: null }], 'p1', N2, 5500, 6000).ok === false, 'with no record of when it was sent, nothing is confirmed');
+  const left = unsubscribe(sent.subscribers, 'p@b.com', 2200).subscribers;
+  const sup = confirmPending(left, 'p1', N1, 2500, 3000);
+  ok(sup.ok === false && /not waiting to confirm/.test(sup.reason) && statusOf(sup.subscribers[0]) === UNSUBSCRIBED, '⚑ somebody who left cannot be confirmed back on, even with a good link');
+  ok(confirmPending(sent.subscribers, 'zz', N1, 2500, 3000).ok === false && confirmPending(sent.subscribers, '', N1, 2500, 3000).ok === false && confirmPending(sent.subscribers, 'p1', '', 2500, 3000).ok === false, 'nobody, or no nonce, confirms nothing');
+  ok(confirmPending([{ ...sent.subscribers[0], confirmNonce: undefined }], 'p1', undefined, 2500, 3000).ok === false, 'an absent nonce never matches an absent one');
+  ok(confirmPending([{ ...sent.subscribers[0], confirmNonce: '' }], 'p1', '', 2500, 3000).ok === false, 'an empty recorded nonce never matches an empty one');
+  ok(confirmPending([{ ...sent.subscribers[0], confirmNonce: 'short' }], 'p1', 'short', 2500, 3000).ok === false && confirmPending([{ ...sent.subscribers[0], confirmNonce: 'a'.repeat(15) }], 'p1', 'a'.repeat(15), 2500, 3000).ok === false, 'a recorded nonce too short to be one we made never confirms');
+  ok(confirmPending([{ ...sent.subscribers[0], confirmNonce: 7 }], 'p1', 7, 2500, 3000).ok === false, 'a recorded nonce that is not text never confirms');
+  ok(requestConfirm(done.subscribers, 'p1', N2, 9000).ok === false, 'only somebody waiting can be sent a confirmation');
+  ok(requestConfirm(pend, 'p1', 'short', 2000).ok === false && requestConfirm(pend, 'p1', 'a'.repeat(15), 2000).ok === false && requestConfirm(pend, 'p1', 5, 2000).ok === false, 'a short or missing nonce is refused');
+  ok(requestConfirm(pend, 'p1', N1, 'soon').ok === false, 'a confirmation needs a real time');
+  ok(requestConfirm(pend, 'nope', N1, 2000).ok === false && requestConfirm(pend, '', N1, 2000).ok === false && requestConfirm(null, 'p1', N1, 2000).ok === false, 'nobody to send to, nothing sent');
+  const two = [...pend, { id: 'p2', email: 'q@b.com', status: PENDING }];
+  const r2 = requestConfirm(two, 'p2', N1, 2000).subscribers;
+  ok(r2[0].confirmNonce === undefined && r2[1].confirmNonce === N1, 'sending to one person changes only them');
+  const c2 = confirmPending(requestConfirm(r2, 'p1', N2, 2000).subscribers, 'p2', N1, 2100, 2200).subscribers;
+  ok(statusOf(c2[0]) === PENDING && statusOf(c2[1]) === ACTIVE, 'confirming one person changes only them');
+  ok(confirmPending(null, 'p1', N1, 1, 1).ok === false && confirmPending([null, 7], 'p1', N1, 1, 1).ok === false, 'garbage lists confirm nothing and do not throw');
 }
 
 console.log(`\n${fail === 0 ? '✓ ALL PASS' : '✗ FAILURES'} — ${pass} passed, ${fail} failed\n`);

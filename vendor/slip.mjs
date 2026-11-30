@@ -19,7 +19,7 @@
 export const FORM_PREFIX = 'f1.';
 export const SLIP_PREFIX = 's1.';
 export const LIST_PREFIX = 'l1.';
-export const KINDS = Object.freeze(['response', 'signup']);
+export const KINDS = Object.freeze(['response', 'signup', 'confirm']);
 export const MAX_LINK = 60000;   // characters: a link longer than this is refused rather than half-read
 
 // ---- SHA-256 (FIPS 180-4), small and synchronous, so the same code runs in the page and in node ----
@@ -144,7 +144,7 @@ export function decodeForm(block) {
 
 /** makeSlip({ kind, id, at, about, data }) → a sealed slip. about = the form's hash (a response) or the list's id (a signup). */
 export function makeSlip(s) {
-  if (!isObj(s) || !KINDS.includes(s.kind)) return { ok: false, why: 'a slip is a response or a signup' };
+  if (!isObj(s) || !KINDS.includes(s.kind)) return { ok: false, why: 'a slip is a response, a sign-up or a confirmation' };
   if (typeof s.id !== 'string' || !s.id) return { ok: false, why: 'a slip needs an id, so it is imported only once' };
   if (typeof s.about !== 'string' || !s.about) return { ok: false, why: 'a slip must say which form or list it answers' };
   if (!Number.isFinite(s.at)) return { ok: false, why: 'a slip needs a time' };
@@ -194,6 +194,17 @@ export function readSignup(slip, listId) {
   return { ok: true, id: slip.id, at: slip.at, email, name: str(slip.data.name, 200).trim() };
 }
 
+/** confirmLink(base, slip) → the link the owner mails to somebody waiting to confirm. Only ?confirm=1 goes in the query. */
+export function confirmLink(base, slip) { return String(base).split('#')[0].split('?')[0] + '?confirm=1#confirm=' + encodeURIComponent(slip); }
+/** readConfirm(slip, listId) → { ok, nonce, sub, at } or { ok: false, why }. The list decides whether the nonce is the live one. */
+export function readConfirm(slip, listId) {
+  if (!isObj(slip) || slip.kind !== 'confirm') return { ok: false, why: 'this slip is not a confirmation' };
+  if (typeof listId !== 'string' || !listId || slip.about !== listId) return { ok: false, why: 'this confirmation is for a different list' };
+  const sub = isObj(slip.data) && typeof slip.data.sub === 'string' ? slip.data.sub : '';
+  if (!sub) return { ok: false, why: 'this confirmation does not say who it is for' };
+  return { ok: true, nonce: slip.id, sub, at: slip.at };
+}
+
 /** importResponse(responses, slip, form, accept) → { ok, responses, response } or { ok: false, why, duplicate? }.
  *  The slip must answer THIS form (same hash), must not have been imported before (same id), and its answers are
  *  checked again by the owner's own rules (accept = formrules' accept), never taken on trust. */
@@ -208,4 +219,4 @@ export function importResponse(responses, slip, form, accept) {
   return { ok: true, responses: list.concat([response]), response };
 }
 
-export default { LIST_PREFIX, encodeList, decodeList, readSignup, FIELD_TYPES, cleanField, FORM_PREFIX, SLIP_PREFIX, KINDS, MAX_LINK, sha256Hex, canonical, toB64url, fromB64url, formHash, encodeForm, decodeForm, makeSlip, readSlip, formLink, slipLink, mailto, importResponse };
+export default { confirmLink, readConfirm, LIST_PREFIX, encodeList, decodeList, readSignup, FIELD_TYPES, cleanField, FORM_PREFIX, SLIP_PREFIX, KINDS, MAX_LINK, sha256Hex, canonical, toB64url, fromB64url, formHash, encodeForm, decodeForm, makeSlip, readSlip, formLink, slipLink, mailto, importResponse };

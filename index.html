@@ -1138,7 +1138,7 @@ footer a { color: var(--gold); text-decoration: none; }
   </div>
   <div class="card">
     <h3>What this is, and what it is not</h3>
-    <p class="muted" style="font-size:13px;line-height:1.6">FallList has no server, so nothing is collected automatically. Your sign-up link carries your list. When somebody signs up, they send the sign-up to you by email or by a link they copy, and you open it here to add them. Sending goes through your own mailer account (Resend, Postmark, Mailgun or SendGrid), which you pay directly. Somebody who asks to leave stays off, even if an old sign-up link is opened again.</p>
+    <p class="muted" style="font-size:13px;line-height:1.6">FallList has no server, so nothing is collected automatically. Your sign-up link carries your list. When somebody signs up, they send the sign-up to you by email or by a link they copy, and you open it here to add them. Sending goes through your own mailer account (Resend, Postmark, Mailgun or SendGrid), which you pay directly. Somebody who asks to leave stays off, even if an old sign-up link is opened again. If you turn on double opt-in in Settings, new sign-ups wait until they confirm: you send each one a confirmation from your own email, they press Confirm and send you back an answer link, and opening it here adds them. Only the newest confirmation you sent counts, and it works once.</p>
   </div>
   <div class="card">
     <h3>Quick actions</h3>
@@ -1363,9 +1363,10 @@ function renderSubs() {
     <div class="sub-item">
       <div>
         <div class="email">${escHTML(s.email)}</div>
-        <div class="meta">${escHTML(s.name || '')} ${s.source ? '· ' + escHTML(s.source) : ''} · added ${new Date(s.addedAt).toLocaleDateString('en-GB')}</div>
+        <div class="meta">${escHTML(s.name || '')} ${s.source ? '· ' + escHTML(s.source) : ''} · added ${new Date(s.addedAt).toLocaleDateString('en-GB')}${CONSENT.statusOf(s) === CONSENT.PENDING ? ' · <b style="color:var(--gold)">waiting to confirm</b>' + (s.confirmSentAt ? ' (asked ' + new Date(s.confirmSentAt).toLocaleDateString('en-GB') + ')' : '') : ''}</div>
       </div>
       <div class="actions">
+        ${CONSENT.statusOf(s) === CONSENT.PENDING ? `<button onclick="sendConfirm('${s.id}')">${s.confirmSentAt ? 'send again' : 'send confirmation'}</button>` : ''}
         <button onclick="removeSub('${s.id}')">remove</button>
       </div>
     </div>`).join('');
@@ -2028,6 +2029,47 @@ function timeOrNull(now) {
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * ⚑ PENDING HAD NO WAY OUT. Double opt-in put a sign-up in PENDING and nothing could ever confirm it, so
+ * a list that asked for confirmation simply lost everybody who joined it. Confirming is now two steps:
+ *
+ *   requestConfirm — the owner sends a confirmation. A fresh nonce is recorded with the time it was
+ *                    sent; sending again replaces it, so only the newest link works.
+ *   confirmPending — the person's answer comes back carrying that nonce. It confirms only if the
+ *                    address is still PENDING (so once, and never for somebody who left), the nonce
+ *                    is the live one, and it was made after the request went out.
+ *
+ * A confirmed address becomes ACTIVE, the one status that may be sent to, with confirmedAt recorded.
+ */
+function requestConfirm(subscribers, id, nonce, now) {
+  const list = Array.isArray(subscribers) ? subscribers : [];
+  const found = list.find(s => s && typeof s === 'object' && s.id === id && typeof id === 'string' && id !== '');
+  if (!found) return { ok: false, reason: 'not on the list', subscribers: list };
+  if (statusOf(found) !== PENDING) return { ok: false, reason: 'only somebody waiting to confirm can be sent a confirmation', subscribers: list };
+  if (typeof nonce !== 'string' || nonce.length < 16) return { ok: false, reason: 'a confirmation needs a fresh, long nonce', subscribers: list };
+  const t = timeOrNull(now);
+  if (t === null) return { ok: false, reason: 'a confirmation needs the time it was sent', subscribers: list };
+  return { ok: true, reason: 'confirmation ready to send', subscribers: list.map(s => s === found ? { ...s, confirmNonce: nonce, confirmSentAt: t } : s) };
+}
+
+function confirmPending(subscribers, id, nonce, signedAt, now) {
+  const list = Array.isArray(subscribers) ? subscribers : [];
+  const found = list.find(s => s && typeof s === 'object' && s.id === id && typeof id === 'string' && id !== '');
+  if (!found) return { ok: false, reason: 'not on the list', subscribers: list };
+  if (statusOf(found) !== PENDING) {
+    return { ok: false, reason: canSend(found) ? 'already confirmed' : 'they are not waiting to confirm, so this cannot add them', subscribers: list };
+  }
+  if (typeof found.confirmNonce !== 'string' || found.confirmNonce.length < 16 || nonce !== found.confirmNonce) return { ok: false, reason: 'this confirmation is not the newest one sent, so it cannot confirm', subscribers: list };
+  if (!(Number.isFinite(signedAt) && Number.isFinite(found.confirmSentAt) && signedAt >= found.confirmSentAt)) {
+    return { ok: false, reason: 'this confirmation is older than the request it answers', subscribers: list };
+  }
+  const t = timeOrNull(now);
+  return {
+    ok: true, reason: 'confirmed',
+    subscribers: list.map(s => s === found ? { ...s, status: ACTIVE, confirmedAt: t, confirmSignedAt: signedAt, confirmNonce: null } : s),
+  };
+}
+
 function reasonText(value) {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, 200) : '';
 }
@@ -2036,7 +2078,7 @@ function reasonText(value) {
 /* __END_CONSENT_KERNEL__ */
 return { ACTIVE, PENDING, UNSUBSCRIBED, BOUNCED, COMPLAINED, normalizeEmail, isEmail, statusOf,
   canSend, recipientsOf, suppressed, findByEmail, findByToken, unsubTokenOf, unsubscribe,
-  addSubscriber, resubscribe, markBounced, sendSummary };
+  addSubscriber, resubscribe, markBounced, sendSummary, requestConfirm, confirmPending };
 })();
 
 // ⚑ THE SIGN-UP PAGE USED TO WRITE THE NEW ADDRESS INTO THE VISITOR'S OWN BROWSER. The list lives in the
@@ -2067,7 +2109,7 @@ const SL = (function () {
 const FORM_PREFIX = 'f1.';
 const SLIP_PREFIX = 's1.';
 const LIST_PREFIX = 'l1.';
-const KINDS = Object.freeze(['response', 'signup']);
+const KINDS = Object.freeze(['response', 'signup', 'confirm']);
 const MAX_LINK = 60000;   // characters: a link longer than this is refused rather than half-read
 
 // ---- SHA-256 (FIPS 180-4), small and synchronous, so the same code runs in the page and in node ----
@@ -2192,7 +2234,7 @@ function decodeForm(block) {
 
 /** makeSlip({ kind, id, at, about, data }) → a sealed slip. about = the form's hash (a response) or the list's id (a signup). */
 function makeSlip(s) {
-  if (!isObj(s) || !KINDS.includes(s.kind)) return { ok: false, why: 'a slip is a response or a signup' };
+  if (!isObj(s) || !KINDS.includes(s.kind)) return { ok: false, why: 'a slip is a response, a sign-up or a confirmation' };
   if (typeof s.id !== 'string' || !s.id) return { ok: false, why: 'a slip needs an id, so it is imported only once' };
   if (typeof s.about !== 'string' || !s.about) return { ok: false, why: 'a slip must say which form or list it answers' };
   if (!Number.isFinite(s.at)) return { ok: false, why: 'a slip needs a time' };
@@ -2242,6 +2284,17 @@ function readSignup(slip, listId) {
   return { ok: true, id: slip.id, at: slip.at, email, name: str(slip.data.name, 200).trim() };
 }
 
+/** confirmLink(base, slip) → the link the owner mails to somebody waiting to confirm. Only ?confirm=1 goes in the query. */
+function confirmLink(base, slip) { return String(base).split('#')[0].split('?')[0] + '?confirm=1#confirm=' + encodeURIComponent(slip); }
+/** readConfirm(slip, listId) → { ok, nonce, sub, at } or { ok: false, why }. The list decides whether the nonce is the live one. */
+function readConfirm(slip, listId) {
+  if (!isObj(slip) || slip.kind !== 'confirm') return { ok: false, why: 'this slip is not a confirmation' };
+  if (typeof listId !== 'string' || !listId || slip.about !== listId) return { ok: false, why: 'this confirmation is for a different list' };
+  const sub = isObj(slip.data) && typeof slip.data.sub === 'string' ? slip.data.sub : '';
+  if (!sub) return { ok: false, why: 'this confirmation does not say who it is for' };
+  return { ok: true, nonce: slip.id, sub, at: slip.at };
+}
+
 /** importResponse(responses, slip, form, accept) → { ok, responses, response } or { ok: false, why, duplicate? }.
  *  The slip must answer THIS form (same hash), must not have been imported before (same id), and its answers are
  *  checked again by the owner's own rules (accept = formrules' accept), never taken on trust. */
@@ -2258,7 +2311,7 @@ function importResponse(responses, slip, form, accept) {
 
 
 /* __END_SLIP_KERNEL__ */
-return { encodeList, decodeList, makeSlip, readSlip, readSignup, slipLink, mailto };
+return { encodeList, decodeList, makeSlip, readSlip, readSignup, readConfirm, confirmLink, slipLink, mailto };
 })();
 let PUBLIC_LIST = null;   // { list, to } while somebody signs up through a link
 
@@ -2278,6 +2331,17 @@ async function checkSignupSlip() {
   history.replaceState(null, '', location.pathname);
   const r = SL.readSlip(decodeURIComponent(m[1]));
   if (!r.ok) { toast('That sign-up link cannot be opened: ' + r.why); return false; }
+  if (r.slip.kind === 'confirm') {
+    const c = SL.readConfirm(r.slip, listId());
+    if (!c.ok) { toast(c.why); return false; }
+    const done = CONSENT.confirmPending(state.subscribers, c.sub, c.nonce, c.at, Date.now());
+    if (!done.ok) { toast(done.reason); return false; }
+    state.subscribers = done.subscribers;
+    await saveState();
+    const who = state.subscribers.find(s => s.id === c.sub);
+    toast('◊ ' + (who ? who.email : 'They') + ' confirmed');
+    return true;
+  }
   const g = SL.readSignup(r.slip, listId());
   if (!g.ok) { toast(g.why); return false; }
   const add = CONSENT.addSubscriber(state.subscribers, { id: uid(), email: g.email, name: g.name, source: 'signup-link' },
@@ -2299,6 +2363,54 @@ async function checkSignupSlip() {
   toast('◊ ' + g.email + ' joined your list');
   return true;
 }
+// ⚑ DOUBLE OPT-IN USED TO BE A DEAD END: a sign-up waited in PENDING and nothing could confirm it.
+// The owner now sends a confirmation from their own mail program. It carries a fresh nonce, and only
+// the newest one counts. The person opens it and sends back their answer; opening that here confirms them.
+function freshNonce() { const b = new Uint8Array(16); crypto.getRandomValues(b); return Array.from(b, x => x.toString(16).padStart(2, '0')).join(''); }
+async function sendConfirm(id) {
+  const who = state.subscribers.find(s => s.id === id);
+  if (!who) return;
+  const nonce = freshNonce(), now = Date.now();
+  const r = CONSENT.requestConfirm(state.subscribers, id, nonce, now);
+  if (!r.ok) return toast(r.reason);
+  const s = SL.makeSlip({ kind: 'confirm', id: nonce, about: listId(), at: now, data: { sub: id, to: state.settings.yourFromEmail || '', name: state.settings.listName || '' } });
+  if (!s.ok) return toast(s.why);
+  state.subscribers = r.subscribers;
+  await saveState();
+  renderSubs();
+  const link = SL.confirmLink(location.href, s.slip);
+  const title = state.settings.listName || 'my list';
+  const mail = SL.mailto(who.email, 'Please confirm: ' + title, 'You asked to join ' + title + '. To confirm, open this link and press Confirm:\n\n' + link + '\n\nIf you did not ask, ignore this email and you will not be added.');
+  showModal('Send the confirmation', '<p class="muted" style="font-size:13px;margin-bottom:10px">' + escHTML(who.email) + ' is waiting to confirm. Send them this from your own email. When they press Confirm, they send you an answer link: open it here and they join. Only the newest confirmation you send works.</p>' +
+    (mail ? '<a class="btn" href="' + escHTML(mail) + '">✉ Open the email</a> ' : '') +
+    '<button class="btn secondary" type="button" onclick="navigator.clipboard.writeText(document.getElementById(\'confText\').value).then(() => toast(\'Link copied\'))">📋 Copy the link</button>' +
+    '<textarea readonly id="confText" style="width:100%;margin-top:10px;min-height:80px">' + escHTML(link) + '</textarea>');
+}
+// The person waiting to confirm opens the owner's link
+function checkConfirmMode() {
+  const params = new URLSearchParams(location.search);
+  if (params.get('confirm') !== '1') return false;
+  const m = location.hash.match(/^#confirm=(.+)$/);
+  const r = m ? SL.readSlip(decodeURIComponent(m[1])) : { ok: false, why: 'this link is incomplete' };
+  const page = (inner) => { document.body.innerHTML = '<div style="max-width:520px;margin:60px auto;padding:30px;background:var(--bg-2);border:1px solid var(--line);border-radius:14px;color:var(--text)">' + inner + '</div>'; };
+  if (!r.ok || r.slip.kind !== 'confirm' || typeof r.slip.data.sub !== 'string') { page('<h2>This confirmation link cannot be opened</h2><p>' + escHTML(r.ok ? 'it is not a confirmation' : r.why) + '. Ask the list owner to send it again.</p>'); return true; }
+  const c = r.slip, name = typeof c.data.name === 'string' && c.data.name ? c.data.name : 'this list';
+  page('<h1 style="font-family:Syne;font-size:22px;color:var(--gold);margin-bottom:8px">' + escHTML(name) + '</h1><p style="color:var(--muted);margin-bottom:16px">Press Confirm if you asked to join. If you did not, close this page and you will not be added.</p><div id="confBox"><button id="confGo" style="width:100%;padding:14px;background:var(--gold);color:#1a1a17;border:none;border-radius:8px;font-size:16px;font-weight:700;cursor:pointer">Confirm</button></div>');
+  document.getElementById('confGo').onclick = () => {
+    const back = SL.makeSlip({ kind: 'confirm', id: c.id, about: c.about, at: Date.now(), data: { sub: c.data.sub } });
+    if (!back.ok) return;
+    const link = SL.slipLink(location.href, back.slip);
+    const mail = SL.mailto(c.data.to, 'Confirmed: ' + name, 'I confirm I want to join ' + name + '. Open this link to confirm me:\n\n' + link);
+    document.getElementById('confBox').innerHTML = '<p style="margin-bottom:12px">One more step: you are confirmed once this reaches the list owner. ' + (mail ? 'Press Send to open your email with it written in, then send it.' : 'Copy the link and send it to the list owner.') + ' Nothing was stored on any server.</p>' +
+      (mail ? '<a id="confMail" href="' + escHTML(mail) + '" style="display:block;text-align:center;padding:14px;background:var(--gold);color:#1a1a17;border-radius:8px;font-weight:700;text-decoration:none;margin-bottom:10px">✉ Send my confirmation</a>' : '') +
+      '<button id="confCopy" type="button" style="width:100%;padding:12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);cursor:pointer">📋 Copy the link</button>' +
+      '<textarea readonly id="confText" style="width:100%;margin-top:10px;min-height:80px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px">' + escHTML(link) + '</textarea>';
+    const copy = document.getElementById('confCopy');
+    copy.onclick = () => navigator.clipboard.writeText(link).then(() => { copy.textContent = '✓ Copied. Now send it.'; });
+  };
+  return true;
+}
+
 async function pasteSignup() {
   const t = prompt('Paste the sign-up link someone sent you');
   if (!t) return;
@@ -2442,6 +2554,7 @@ document.getElementById('btnSettings').addEventListener('click', () => {
     <div class="field"><label>Your name (default from-name)</label><input id="stName" value="${escHTML(state.settings.yourName)}"></div>
     <div class="field"><label>From email (must be verified with mailer; sign-ups from your link come here too)</label><input id="stFromEmail" type="email" value="${escHTML(state.settings.yourFromEmail)}" placeholder="you@yourdomain.com"></div>
     <div class="field"><label>List name (shown on signup page)</label><input id="stListName" value="${escHTML(state.settings.listName)}"></div>
+    <div class="field"><label><input type="checkbox" id="stDoubleOptIn" ${state.settings.confirmDoubleOptIn === true ? 'checked' : ''}> Ask new sign-ups to confirm (double opt-in). They wait until they confirm; use "send confirmation" on the Subs page.</label></div>
 
     <h3 style="margin:18px 0 8px">BYOM · bring your own mailer</h3>
     <p class="muted" style="font-size:12px;margin-bottom:8px">FallList doesn't run a server. You pay your mailer direct (Resend free tier 3,000/mo · others ~£1 per 1,000 emails). No middleman cut.</p>
@@ -2480,6 +2593,7 @@ async function saveSettings() {
   state.settings.yourName = document.getElementById('stName').value || 'Simon';
   state.settings.yourFromEmail = document.getElementById('stFromEmail').value;
   state.settings.listName = document.getElementById('stListName').value || 'My Newsletter';
+  state.settings.confirmDoubleOptIn = document.getElementById('stDoubleOptIn').checked === true;
   state.settings.mailerProvider = document.getElementById('stProvider').value;
   state.settings.mailerKey = document.getElementById('stMailerKey').value;
   state.settings.mailgunDomain = document.getElementById('stMailgunDomain')?.value || '';
@@ -2528,6 +2642,7 @@ window.addEventListener('message', async (e) => {
   await updateTierBadge();
   if (checkUnsubscribeMode()) return;
   if (checkSignupMode()) return;
+  if (checkConfirmMode()) return;
   const joined = await checkSignupSlip();
   renderDash();
   if (joined && typeof switchView === 'function') switchView('subs');

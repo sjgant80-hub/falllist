@@ -273,6 +273,47 @@ function timeOrNull(now) {
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * ⚑ PENDING HAD NO WAY OUT. Double opt-in put a sign-up in PENDING and nothing could ever confirm it, so
+ * a list that asked for confirmation simply lost everybody who joined it. Confirming is now two steps:
+ *
+ *   requestConfirm — the owner sends a confirmation. A fresh nonce is recorded with the time it was
+ *                    sent; sending again replaces it, so only the newest link works.
+ *   confirmPending — the person's answer comes back carrying that nonce. It confirms only if the
+ *                    address is still PENDING (so once, and never for somebody who left), the nonce
+ *                    is the live one, and it was made after the request went out.
+ *
+ * A confirmed address becomes ACTIVE, the one status that may be sent to, with confirmedAt recorded.
+ */
+export function requestConfirm(subscribers, id, nonce, now) {
+  const list = Array.isArray(subscribers) ? subscribers : [];
+  const found = list.find(s => s && typeof s === 'object' && s.id === id && typeof id === 'string' && id !== '');
+  if (!found) return { ok: false, reason: 'not on the list', subscribers: list };
+  if (statusOf(found) !== PENDING) return { ok: false, reason: 'only somebody waiting to confirm can be sent a confirmation', subscribers: list };
+  if (typeof nonce !== 'string' || nonce.length < 16) return { ok: false, reason: 'a confirmation needs a fresh, long nonce', subscribers: list };
+  const t = timeOrNull(now);
+  if (t === null) return { ok: false, reason: 'a confirmation needs the time it was sent', subscribers: list };
+  return { ok: true, reason: 'confirmation ready to send', subscribers: list.map(s => s === found ? { ...s, confirmNonce: nonce, confirmSentAt: t } : s) };
+}
+
+export function confirmPending(subscribers, id, nonce, signedAt, now) {
+  const list = Array.isArray(subscribers) ? subscribers : [];
+  const found = list.find(s => s && typeof s === 'object' && s.id === id && typeof id === 'string' && id !== '');
+  if (!found) return { ok: false, reason: 'not on the list', subscribers: list };
+  if (statusOf(found) !== PENDING) {
+    return { ok: false, reason: canSend(found) ? 'already confirmed' : 'they are not waiting to confirm, so this cannot add them', subscribers: list };
+  }
+  if (typeof found.confirmNonce !== 'string' || found.confirmNonce.length < 16 || nonce !== found.confirmNonce) return { ok: false, reason: 'this confirmation is not the newest one sent, so it cannot confirm', subscribers: list };
+  if (!(Number.isFinite(signedAt) && Number.isFinite(found.confirmSentAt) && signedAt >= found.confirmSentAt)) {
+    return { ok: false, reason: 'this confirmation is older than the request it answers', subscribers: list };
+  }
+  const t = timeOrNull(now);
+  return {
+    ok: true, reason: 'confirmed',
+    subscribers: list.map(s => s === found ? { ...s, status: ACTIVE, confirmedAt: t, confirmSignedAt: signedAt, confirmNonce: null } : s),
+  };
+}
+
 function reasonText(value) {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, 200) : '';
 }
@@ -281,4 +322,5 @@ export default {
   ACTIVE, PENDING, UNSUBSCRIBED, BOUNCED, COMPLAINED,
   normalizeEmail, isEmail, statusOf, canSend, recipientsOf, suppressed,
   findByEmail, findByToken, unsubTokenOf, unsubscribe, addSubscriber, resubscribe, markBounced, sendSummary,
+  requestConfirm, confirmPending,
 };
