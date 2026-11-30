@@ -1,9 +1,9 @@
 {
   "slip.mjs": {
     "from": "https://github.com/sjgant80-hub/fallform",
-    "commit": "4add23b3f7fdd96893a2e6191b48013dd448afbf",
+    "commit": "83c26f771312db3e94add88abe348742a2c7e76b",
     "path": "slip.mjs",
-    "sha256": "7961be9f740ddfd70fe986d405ecc11f3fe78a5fc9b614bddae7aa1ec543384a",
-    "gated": "slip.test.mjs + witness v0.2 in fallform CI: 111/114 killed, 3 equivalent baselined with reasons"
+    "sha256": "70cb5ed6c8088d265e8cd0daa6f488f5b8a3e79380025321a379e9a6e6365254",
+    "gated": "slip.test.mjs (113) + witness v0.2 in fallform CI, empty baseline"
   }
 }

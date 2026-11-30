@@ -33,15 +33,15 @@ const K = new Uint32Array([
 export function sha256Hex(text) {
   const bytes = new TextEncoder().encode(String(text));
   const n = bytes.length, words = ((n + 9 + 63) >> 6) << 4, w = new Uint32Array(words);
-  for (let i = 0; i < n; i++) w[i >> 2] |= bytes[i] << (24 - (i % 4) * 8);
+  bytes.forEach((byte, i) => { w[i >> 2] |= byte << (24 - (i % 4) * 8); });
   w[n >> 2] |= 0x80 << (24 - (n % 4) * 8);
   w[words - 1] = n * 8;   // links are capped far below 2^32 bits, so the high word stays 0
   const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
   const m = new Uint32Array(64);
   const rot = (x, r) => (x >>> r) | (x << (32 - r));
   for (let b = 0; b < words; b += 16) {
-    for (let t = 0; t < 16; t++) m[t] = w[b + t];
-    for (let t = 16; t < 64; t++) {
+    m.set(w.subarray(b, b + 16));
+    for (let t = 16; t !== 64; t++) {
       const s0 = rot(m[t - 15], 7) ^ rot(m[t - 15], 18) ^ (m[t - 15] >>> 3), s1 = rot(m[t - 2], 17) ^ rot(m[t - 2], 19) ^ (m[t - 2] >>> 10);
       m[t] = (m[t - 16] + s0 + m[t - 7] + s1) >>> 0;
     }

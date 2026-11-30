@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#1a1a17">
-<title>FallList · newsletter without the 10% cut · or the per-subscriber bill</title>
-<meta name="description" content="Mailchimp charges per contact. Substack takes 10% forever. FallList is one HTML file. Bring your own mailer key. Send to your list. £0 + $1/1000 emails.">
+<title>FallList · a newsletter list in one file</title>
+<meta name="description" content="FallList is one HTML file with no server. Your sign-up link carries your list; people send their sign-up back by email or a copied link and you add them. Send through your own mailer key. People who leave stay off.">
 <link rel="manifest" href='data:application/manifest+json,{"name":"FallList","short_name":"FallList","start_url":".","display":"standalone","background_color":"#1a1a17","theme_color":"#e8a012","icons":[{"src":"data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22><rect width=%2264%22 height=%2264%22 fill=%22%231a1a17%22/><path d=%22M12 18 L52 18 L52 46 L12 46 Z M12 18 L32 32 L52 18%22 fill=%22none%22 stroke=%22%23e8a012%22 stroke-width=%223%22 stroke-linejoin=%22round%22/></svg>","sizes":"any","type":"image/svg+xml"}]}'>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
 <style>
@@ -1133,17 +1133,12 @@ footer a { color: var(--gold); text-decoration: none; }
     <div class="stat-grid">
       <div class="stat"><div class="num" id="dashSubs">0</div><div class="lbl">Subscribers</div></div>
       <div class="stat"><div class="num" id="dashSent">0</div><div class="lbl">Emails sent</div></div>
-      <div class="stat"><div class="num" id="dashCost">£0</div><div class="lbl">Cost vs Mailchimp/yr</div></div>
+      <div class="stat"><div class="num" id="dashOff">0</div><div class="lbl">Asked to leave (kept off)</div></div>
     </div>
   </div>
   <div class="card">
-    <h3>What you'd be paying</h3>
-    <div class="row"><span class="lbl">Mailchimp Essentials @ 500 subs</span><span style="color:var(--red)">£156/yr</span></div>
-    <div class="row"><span class="lbl">Mailchimp Standard @ 2,500 subs</span><span style="color:var(--red)">£600/yr</span></div>
-    <div class="row"><span class="lbl">Mailchimp Premium @ 10,000 subs</span><span style="color:var(--red)">£4,200/yr</span></div>
-    <div class="row"><span class="lbl">Substack @ £1k/mo MRR</span><span style="color:var(--red)">£1,200/yr (10% cut)</span></div>
-    <div class="row"><span class="lbl"><b>FallList</b></span><span style="color:var(--green);font-weight:700">£0 · just BYOM cost</span></div>
-    <div class="hint" style="margin-top:8px">BYOM = Bring Your Own Mailer · paste a Resend / Postmark / Mailgun / SendGrid API key. ~£1 per 1,000 emails sent at standard rates.</div>
+    <h3>What this is, and what it is not</h3>
+    <p class="muted" style="font-size:13px;line-height:1.6">FallList has no server, so nothing is collected automatically. Your sign-up link carries your list. When somebody signs up, they send the sign-up to you by email or by a link they copy, and you open it here to add them. Sending goes through your own mailer account (Resend, Postmark, Mailgun or SendGrid), which you pay directly. Somebody who asks to leave stays off, even if an old sign-up link is opened again.</p>
   </div>
   <div class="card">
     <h3>Quick actions</h3>
@@ -1350,14 +1345,7 @@ document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () =>
 function renderDash() {
   document.getElementById('dashSubs').textContent = state.subscribers.length;
   document.getElementById('dashSent').textContent = state.sent.reduce((s, e) => s + (e.recipientCount || 0), 0);
-  // Mailchimp comparison
-  const n = state.subscribers.length;
-  let mcCost = 0;
-  if (n <= 500) mcCost = 13 * 12;
-  else if (n <= 2500) mcCost = 50 * 12;
-  else if (n <= 10000) mcCost = 350 * 12;
-  else mcCost = 1000 * 12;
-  document.getElementById('dashCost').textContent = '£' + mcCost.toLocaleString('en-GB');
+  document.getElementById('dashOff').textContent = CONSENT.suppressed(state.subscribers).size;
 }
 
 // ═══════════════════════════════════════════
@@ -2093,15 +2081,15 @@ const K = new Uint32Array([
 function sha256Hex(text) {
   const bytes = new TextEncoder().encode(String(text));
   const n = bytes.length, words = ((n + 9 + 63) >> 6) << 4, w = new Uint32Array(words);
-  for (let i = 0; i < n; i++) w[i >> 2] |= bytes[i] << (24 - (i % 4) * 8);
+  bytes.forEach((byte, i) => { w[i >> 2] |= byte << (24 - (i % 4) * 8); });
   w[n >> 2] |= 0x80 << (24 - (n % 4) * 8);
   w[words - 1] = n * 8;   // links are capped far below 2^32 bits, so the high word stays 0
   const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
   const m = new Uint32Array(64);
   const rot = (x, r) => (x >>> r) | (x << (32 - r));
   for (let b = 0; b < words; b += 16) {
-    for (let t = 0; t < 16; t++) m[t] = w[b + t];
-    for (let t = 16; t < 64; t++) {
+    m.set(w.subarray(b, b + 16));
+    for (let t = 16; t !== 64; t++) {
       const s0 = rot(m[t - 15], 7) ^ rot(m[t - 15], 18) ^ (m[t - 15] >>> 3), s1 = rot(m[t - 2], 17) ^ rot(m[t - 2], 19) ^ (m[t - 2] >>> 10);
       m[t] = (m[t - 16] + s0 + m[t - 7] + s1) >>> 0;
     }

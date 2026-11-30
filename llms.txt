@@ -1,6 +1,6 @@
 # falllist
 
-> Newsletter · your list · your terms · 0% fee · BYOM (Resend/Postmark/Mailgun/SendGrid) · obsoletes Mailchimp + Substack · prime 271 · sovereign single-file tool · MIT-licensed · Ed25519-signed · listed on FallMarket.
+> Newsletter · your list · your terms · 0% fee · BYOM (Resend/Postmark/Mailgun/SendGrid) · no server: sign-ups come back by email or a copied link and the owner adds them · prime 271 · sovereign single-file tool · MIT-licensed · Ed25519-signed · listed on FallMarket.
 
 falllist is a sovereign tool built by the AI-Native Solutions guild. It runs on your machine, ships with source, and never phones home.
 
